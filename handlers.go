@@ -42,6 +42,15 @@ func (a *App) healthHandler(w http.ResponseWriter, _ *http.Request) {
 
 // validateKeyHandler verifica se uma chave de API (enviada via Header) é válida
 func (a *App) validateKeyHandler(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+
+	// Falha proposital ligada pelo /admin/chaos (demonstração do self-healing).
+	if a.faultInjected.Load() {
+		logf(ctx, "Falha injetada: /validate devolvendo 500")
+		http.Error(w, "Erro interno no serviço de autenticação", http.StatusInternalServerError)
+		return
+	}
+
 	keyString := bearerToken(r)
 	if keyString == "" {
 		http.Error(w, "Authorization header não encontrado", http.StatusUnauthorized)
@@ -53,10 +62,10 @@ func (a *App) validateKeyHandler(w http.ResponseWriter, r *http.Request) {
 
 	// Verifica se o hash existe no banco de dados
 	var id int
-	err := a.DB.QueryRow("SELECT id FROM api_keys WHERE key_hash = $1 AND is_active = true", keyHash).Scan(&id)
+	err := a.DB.QueryRowContext(ctx, "SELECT id FROM api_keys WHERE key_hash = $1 AND is_active = true", keyHash).Scan(&id)
 	if err != nil {
 		// Se não encontrar (sql.ErrNoRows), ou qualquer outro erro, a chave é inválida
-		log.Printf("Falha na validação da chave (hash: %s...): %v", keyHash[:6], err)
+		logf(ctx, "Falha na validação da chave (hash: %s...): %v", keyHash[:6], err)
 		http.Error(w, "Chave de API inválida ou inativa", http.StatusUnauthorized)
 		return
 	}
@@ -92,17 +101,17 @@ func (a *App) createKeyHandler(w http.ResponseWriter, r *http.Request) {
 
 	// Salva o hash no banco de dados
 	var newID int
-	err = a.DB.QueryRow(
+	err = a.DB.QueryRowContext(r.Context(),
 		"INSERT INTO api_keys (name, key_hash) VALUES ($1, $2) RETURNING id",
 		req.Name, newKeyHash,
 	).Scan(&newID)
 	if err != nil {
-		log.Printf("Erro ao salvar a chave no banco: %v", err)
+		logf(r.Context(), "Erro ao salvar a chave no banco: %v", err)
 		http.Error(w, "Erro ao salvar a chave", http.StatusInternalServerError)
 		return
 	}
 
-	log.Printf("Nova chave criada com sucesso (ID: %d, Name: %s)", newID, req.Name)
+	logf(r.Context(), "Nova chave criada com sucesso (ID: %d, Name: %s)", newID, req.Name)
 	writeJSON(w, http.StatusCreated, CreateKeyResponse{
 		Name:    req.Name,
 		Key:     newKey, // Retorna a chave em texto plano pela última vez
